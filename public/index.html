@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0c1628">
+  <title>Doc_helper</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script type="module" src="/static/app.js"></script>
+</head>
+<body>
+  <div class="layout">
+    <aside class="sidebar" id="sidebar" aria-label="Чаты">
+      <div class="brand">
+        <span class="brand-icon" aria-hidden="true"><span></span></span>
+        <span>Doc_helper</span>
+        <button class="close-menu" id="close-menu" type="button" aria-label="Закрыть историю чатов"><span aria-hidden="true">×</span></button>
+      </div>
+      <button class="new-chat" id="new-chat" type="button">
+        <span class="plus" aria-hidden="true">+</span> Новый чат
+      </button>
+      <nav class="history" aria-labelledby="history-title">
+        <h2 id="history-title">История чатов</h2>
+        <p id="history-note" class="history-note" role="status">Загрузка…</p>
+        <ul id="chat-list"></ul>
+      </nav>
+    </aside>
+
+    <main class="main" id="main">
+      <header class="topbar">
+        <div class="topbar-start">
+          <button class="menu-button" id="menu-button" type="button" aria-controls="sidebar" aria-expanded="false" aria-label="История чатов"><span aria-hidden="true"></span></button>
+          <span id="chat-title" class="chat-title">Новый чат</span>
+        </div>
+        <span id="model-status" class="model-status" role="status"></span>
+      </header>
+
+      <div class="scroll-area" id="scroll-area">
+        <div class="workspace">
+          <section class="welcome" id="welcome" aria-labelledby="welcome-title">
+            <span class="brand-icon welcome-icon" aria-hidden="true"><span></span></span>
+            <h1 id="welcome-title">Задайте вопрос по документации</h1>
+            <p>Doc_helper найдёт ответ в документах проекта и укажет источники.</p>
+          </section>
+          <p class="loading-chat" id="loading-chat" role="status" hidden>Загружаем чат…</p>
+          <div class="messages" id="messages" role="log" aria-label="Переписка" aria-live="polite" aria-relevant="additions"></div>
+        </div>
+      </div>
+
+      <div class="composer-area">
+        <form class="composer-wrap" id="question-form">
+          <p class="error" id="error" role="alert" hidden></p>
+          <div class="composer">
+            <label class="visually-hidden" for="question">Вопрос по документации</label>
+            <textarea id="question" name="question" rows="1" placeholder="Задайте вопрос…" required></textarea>
+            <button type="submit" id="send" class="send" aria-label="Отправить вопрос" title="Отправить вопрос" disabled><span aria-hidden="true">↑</span></button>
+          </div>
+          <p class="keyboard-hint">Enter для отправки · Shift + Enter для новой строки</p>
+        </form>
+      </div>
+    </main>
+  </div>
+  <div class="overlay" id="overlay" hidden></div>
+</body>
+</html>
