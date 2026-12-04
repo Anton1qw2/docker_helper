@@ -19,6 +19,10 @@ const questionInput = document.querySelector("#question");
 const send = document.querySelector("#send");
 const errorNote = document.querySelector("#error");
 const mobileScreen = window.matchMedia("(max-width: 46rem)");
+const lightScheme = window.matchMedia("(prefers-color-scheme: light)");
+const themeToggle = document.querySelector("#theme-toggle");
+const themeColor = document.querySelector('meta[name="theme-color"]');
+const root = document.documentElement;
 
 let activeThread = null;
 let chatRequest = null;
@@ -335,6 +339,27 @@ async function submitQuestion(event) {
     if (!mobileScreen.matches && !main.inert) questionInput.focus({ preventScroll: true });
   }
 }
+
+function updateThemeControl() {
+  const dark = root.dataset.theme ? root.dataset.theme === "dark" : !lightScheme.matches;
+  themeToggle.setAttribute("aria-pressed", String(dark));
+  themeToggle.title = dark ? "Включить светлую тему" : "Включить тёмную тему";
+  themeColor.content = getComputedStyle(root).backgroundColor;
+}
+
+themeToggle.addEventListener("click", () => {
+  const theme = themeToggle.getAttribute("aria-pressed") === "true" ? "light" : "dark";
+  root.dataset.theme = theme;
+  updateThemeControl();
+  try {
+    localStorage.setItem("doc-helper-theme", theme);
+  } catch {
+    // Keep the new theme for the current page when storage is unavailable.
+  }
+});
+lightScheme.addEventListener("change", updateThemeControl);
+updateThemeControl();
+themeToggle.hidden = false;
 
 menuButton.addEventListener("click", () => setMenu(true));
 closeMenuButton.addEventListener("click", () => setMenu(false, true));

@@ -3,7 +3,17 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#0c1628">
+  <meta name="theme-color" content="#0b1628">
+  <script>
+    (() => {
+      try {
+        const theme = localStorage.getItem("doc-helper-theme");
+        if (theme === "light" || theme === "dark") document.documentElement.dataset.theme = theme;
+      } catch {
+        // The interface also works when browser storage is unavailable.
+      }
+    })();
+  </script>
   <title>Doc_helper</title>
   <link rel="stylesheet" href="/static/style.css">
   <script type="module" src="/static/app.js"></script>
@@ -32,7 +42,18 @@
           <button class="menu-button" id="menu-button" type="button" aria-controls="sidebar" aria-expanded="false" aria-label="История чатов"><span aria-hidden="true"></span></button>
           <span id="chat-title" class="chat-title">Новый чат</span>
         </div>
-        <span id="model-status" class="model-status" role="status"></span>
+        <div class="topbar-actions">
+          <span id="model-status" class="model-status" role="status"></span>
+          <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Тёмная тема" aria-pressed="true" hidden>
+            <svg class="theme-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="4"/>
+              <path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42m0-14.14-1.42 1.42m-11.3 11.3-1.42 1.42"/>
+            </svg>
+            <svg class="theme-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true">
+              <path d="M20.9 13.35A9 9 0 0 1 10.65 3.1 9 9 0 1 0 20.9 13.35Z"/>
+            </svg>
+          </button>
+        </div>
       </header>
 
       <div class="scroll-area" id="scroll-area">
