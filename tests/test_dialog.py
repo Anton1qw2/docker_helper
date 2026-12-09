@@ -92,7 +92,7 @@ class DialogIntegrationTest(unittest.TestCase):
                 [(source["path"], source["start_line"], source["end_line"]) for source in sources],
                 [(path, 3, 3)],
             )
-            self.assertEqual(model.tool_names, {"list_docs", "search_docs", "read_doc"})
+            self.assertEqual(model.tool_names, {"list_docs", "list_sections", "search_docs", "read_doc"})
             self.assertFalse(model.steps)
 
         follow_up = "What is that in 12-hour time?"
@@ -135,6 +135,42 @@ class DialogIntegrationTest(unittest.TestCase):
         self.assertEqual(first, first_turn)
         self.assertEqual(second["question"], follow_up)
         self.assertEqual(second["answer"], follow_up_answer)
+
+    def test_uses_external_reference_to_find_and_cite_local_passage(self):
+        path = "proxy.md"
+        url = "https://example.invalid/certificates"
+        (self.config.docs_dir / path).write_text(
+            "# Proxy setup\n"
+            f"For HTTPS prerequisites, see [certificate policy]({url}).\n"
+            "## Trust policy\n"
+            f"Reference: {url}\n"
+            "Install the local CA before enabling HTTPS.\n",
+            encoding="utf-8",
+        )
+
+        def find_url(messages):
+            self.assert_tool_result(messages, "find", url)
+            return tool_call("search_docs", "references", query=url, mode="sections", path=path)
+
+        def read_policy(messages):
+            self.assert_tool_result(messages, "references", "Trust policy")
+            return tool_call("read_doc", "policy", path=path, start_line=3, line_count=3)
+
+        def answer(messages):
+            self.assert_tool_result(messages, "policy", "Install the local CA")
+            return AIMessage(content="Install the local CA before enabling HTTPS [1].")
+
+        model = ScriptedModel(
+            lambda messages: tool_call("search_docs", "find", query="proxy setup", mode="sections"),
+            find_url, read_policy, answer,
+        )
+        client = self.enterContext(self.client_for(model))
+        response = client.post("/api/ask", json={"question": "What do I need for HTTPS on the proxy?"})
+        self.assertEqual(response.status_code, 200, response.get_json())
+        data = response.get_json()
+        self.assertEqual(data["answer"], "Install the local CA before enabling HTTPS [1].")
+        self.assertEqual([(source["path"], source["start_line"]) for source in data["sources"]], [(path, 3)])
+        self.assertFalse(model.steps)
 
     def test_provider_failure_does_not_duplicate_a_retried_turn(self):
         initial_question = "When does support close?"

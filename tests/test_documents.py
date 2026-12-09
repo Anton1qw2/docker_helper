@@ -78,6 +78,65 @@ class DocumentsTests(unittest.TestCase):
         self.assertEqual(self.documents.read_doc("Пример.md")["text"], "Updated")
         self.assertEqual(len(self.documents.search_docs("updated")["matches"]), 1)
 
+    def test_indexes_sections_past_one_mibibyte_and_refreshes_after_edit(self):
+        filler = ("padding " * 128 + "\n") * 1025
+        text = f"# Root\n{filler}\nCertificate settings\n--------------------\nRequire certificate validation.\n"
+        path = self.write("Large.md", text)
+        self.write("Other.md", "# Certificate settings\nUnrelated.\n")
+        result = self.documents.search_docs("certificate validation", path="Large.md", mode="sections")
+        hit = result["sections"][0]
+        self.assertEqual(hit["headings"], ["Root", "Certificate settings"])
+        self.assertEqual((hit["start_line"], hit["end_line"]), (1028, 1030))
+        self.assertIn("Require certificate validation", self.documents.read_doc("Large.md", 1028, 3)["text"])
+        self.assertEqual(self.documents.search_docs("certificate validation", mode="exact")["matches"][0]["line"], 1030)
+
+        first = self.documents.list_sections("Large.md", limit=1)
+        self.assertEqual(first["next_offset"], 1)
+        self.assertEqual(first["sections"][0]["end_line"], 1027)
+        second = self.documents.list_sections("Large.md", offset=1, limit=1)
+        self.assertEqual(second["sections"][0]["start_line"], 1028)
+        self.assertIsNone(second["next_offset"])
+
+        path.write_text("# Revised\nMutual authentication.\n", encoding="utf-8")
+        self.assertEqual(self.documents.search_docs("certificate", path="Large.md", mode="sections")["sections"], [])
+        self.assertEqual(self.documents.list_sections("Large.md")["sections"][0]["headings"], ["Revised"])
+
+    def test_searches_external_urls_in_local_sections(self):
+        url = "https://example.invalid/TLS#certificates"
+        path = self.write("Guide.md", (
+            "# Deployment\n"
+            "Proxy startup requires HTTPS.\n\n"
+            + "Extra configuration.\n" * 90
+            + f"\nSee [TLS certificate instructions]({url}).\n\n"
+            "## TLS validation\n"
+            "Verify the certificate chain. See [the policy][tls].\n\n"
+            "## Troubleshooting\n"
+            "A TLS certificate must match the service name.\n\n"
+            "~~~md\n# Fake heading\n"
+            f"[Ignored link](https://example.invalid/ignore)\n~~~\n\n"
+            f"[tls]: {url}\n"
+        ))
+        results = self.documents.search_docs(
+            "https://EXAMPLE.INVALID/TLS#certificates", mode="sections", path=path.name,
+        )["sections"]
+        self.assertEqual([hit["headings"] for hit in results], [["Deployment"], ["Deployment", "TLS validation"]])
+        self.assertEqual(results[0]["links"], [{"url": url, "label": "TLS certificate instructions"}])
+        self.assertEqual(results[1]["links"], [{"url": url, "label": "the policy"}])
+        startup = self.documents.search_docs("proxy startup", mode="sections")["sections"][0]
+        self.assertLess(startup["end_line"], results[0]["start_line"])
+        self.assertEqual(startup["links"], results[0]["links"])
+        self.assertEqual(self.documents.search_docs(url.lower(), mode="sections")["sections"], [])
+        self.assertEqual(
+            self.documents.search_docs("https://example.invalid/ignore", mode="sections")["sections"], [],
+        )
+        self.assertEqual(len(self.documents.list_sections(path.name)["sections"]), 3)
+        hits = self.documents.search_docs("TLS certificate service name", mode="sections")["sections"]
+        self.assertIn(["Deployment", "Troubleshooting"], [hit["headings"] for hit in hits])
+
+        path.write_text(f"# Bare link\nDetails: {url}\n", encoding="utf-8")
+        results = self.documents.search_docs(url, mode="sections")["sections"]
+        self.assertEqual([hit["headings"] for hit in results], [["Bare link"]])
+
     def test_validates_paths_and_line_arguments(self):
         self.write("One.md", "Content")
         self.write("One.txt", "Content")

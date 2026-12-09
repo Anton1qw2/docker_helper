@@ -3,4 +3,4 @@ langgraph>=1.0,<2
 langgraph-checkpoint-sqlite>=3.0,<4
 langchain-openai>=1.0,<2
 python-dotenv>=1.0,<2
-
+markdown-it-py[linkify]>=3,<5

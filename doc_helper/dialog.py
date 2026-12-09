@@ -78,7 +78,16 @@ class Dialog:
             StructuredTool.from_function(
                 func=documents.search_docs,
                 name="search_docs",
-                description="Find documentation paths and lines matching a word or phrase.",
+                description=(
+                    "Find ranked local Markdown sections or exact substrings. Use mode='sections' for "
+                    "keywords or a full HTTP(S) URL, mode='exact' for commands or identifiers. "
+                    "Use path to restrict search to one document. Section results may include external references."
+                ),
+            ),
+            StructuredTool.from_function(
+                func=documents.list_sections,
+                name="list_sections",
+                description="List the headings and line ranges of a Markdown file, with pagination.",
             ),
             StructuredTool.from_function(
                 func=documents.read_doc,

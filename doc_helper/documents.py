@@ -1,21 +1,23 @@
 """Read-only listing, search, and excerpts from a directory of Markdown files."""
 
-import codecs
 import io
 import os
 import stat
-from collections import deque
+from collections import defaultdict, deque
 from contextlib import contextmanager
 from itertools import islice
 from pathlib import Path, PurePosixPath, PureWindowsPath
+from threading import Lock
+from typing import Literal
+
+from .markdown_index import MarkdownIndex
 
 
 _LIST_LIMIT = 100
 _SEARCH_LIMIT = 50
 _ENTRY_LIMIT = 10_000
 _SEARCH_FILE_LIMIT = 500
-_SEARCH_FILE_BYTES = 1024 * 1024
-_SEARCH_TOTAL_BYTES = 16 * _SEARCH_FILE_BYTES
+_SECTION_LIMIT = 8
 _READ_CHUNK_CHARACTERS = 32 * 1024
 _READ_LINES = 200
 _READ_CHARACTERS = 20_000
@@ -27,6 +29,8 @@ class Documents:
         self._root = Path(root).resolve(strict=True)
         if not self._root.is_dir():
             raise NotADirectoryError("The documents root must be a directory")
+        self._index = MarkdownIndex()
+        self._index_lock = Lock()
 
     def list_docs(self, directory: str = ".") -> dict:
         """List the immediate subdirectories and Markdown files in a directory."""
@@ -54,25 +58,84 @@ class Documents:
             "truncated": truncated,
         }
 
-    def search_docs(self, query: str, directory: str = ".") -> dict:
-        """Find a literal, case-insensitive query in Markdown paths and lines."""
-        if not isinstance(query, str) or not query.strip() or len(query) > 200:
-            raise ValueError("Search query must contain 1 to 200 characters")
+    def search_docs(
+        self, query: str, directory: str = ".",
+        mode: Literal["hybrid", "sections", "exact"] = "hybrid", path: str | None = None,
+    ) -> dict:
+        """Find ranked sections, exact lines, or both. A full HTTP(S) URL finds local references."""
+        if not isinstance(query, str) or not query.strip() or len(query) > 2000:
+            raise ValueError("Search query must contain 1 to 2000 characters")
+        if mode not in {"hybrid", "sections", "exact"}:
+            raise ValueError("Search mode must be hybrid, sections or exact")
 
-        relative, target = self._directory(directory)
+        if path is None:
+            relative, folder = self._directory(directory)
+            entries, truncated = self._search_entries(relative, folder)
+        else:
+            file_path, target = self._markdown_target(path)
+            relative = file_path.parent
+            entries, truncated = [(file_path.as_posix(), target)], False
+
         needle = query.casefold()
-        pending = deque([(relative, target)])
         paths = []
         matches = []
+        indexed_paths = defaultdict(list)
+        with self._index_lock:
+            for visible_path, target in entries:
+                if len(paths) <= _SEARCH_LIMIT and needle in visible_path.casefold():
+                    paths.append(visible_path)
+                try:
+                    document = self._indexed_document(target)
+                except OSError:
+                    truncated = True
+                    continue
+                indexed_paths[str(target)].append(visible_path)
+                if mode != "sections" and len(matches) <= _SEARCH_LIMIT:
+                    for number, line in enumerate(document.lines, start=1):
+                        snippet = _find_snippet(line, needle)
+                        if snippet is not None:
+                            matches.append({"path": visible_path, "line": number, "text": snippet})
+                            if len(matches) > _SEARCH_LIMIT:
+                                break
+            sections, sections_cut = ([], False)
+            if mode != "exact":
+                sections, sections_cut = self._index.search(query, indexed_paths, _SECTION_LIMIT)
+            if path is None and relative == PurePosixPath(".") and not truncated:
+                for key in self._index.documents.keys() - indexed_paths.keys():
+                    self._index.discard(key)
+
+        return {
+            "directory": relative.as_posix(),
+            "query": query,
+            "paths": paths[:_SEARCH_LIMIT],
+            "matches": matches[:_SEARCH_LIMIT],
+            "sections": sections,
+            "truncated": truncated or sections_cut or len(paths) > _SEARCH_LIMIT or len(matches) > _SEARCH_LIMIT,
+        }
+
+    def list_sections(self, path: str, offset: int = 0, limit: int = 50) -> dict:
+        """List Markdown headings with line ranges; use next_offset to continue."""
+        if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 100:
+            raise ValueError("Use a nonnegative offset and a limit from 1 to 100")
+        relative, target = self._markdown_target(path)
+        with self._index_lock:
+            sections = self._indexed_document(target).sections
+            page = [section.describe() for section in sections[offset:offset + limit]]
+        return {
+            "path": relative.as_posix(),
+            "sections": page,
+            "next_offset": offset + limit if offset + limit < len(sections) else None,
+        }
+
+    def _search_entries(self, relative, target):
+        pending = deque([(relative, target)])
         entries_left = _ENTRY_LIMIT
-        files_left = _SEARCH_FILE_LIMIT
-        bytes_left = _SEARCH_TOTAL_BYTES
+        files = []
         truncated = False
 
         while pending:
             if not entries_left:
-                truncated = True
-                break
+                return files, True
             folder, resolved_folder = pending.popleft()
             try:
                 names, directory_cut = self._directory_names(resolved_folder, entries_left)
@@ -83,7 +146,6 @@ class Documents:
                 continue
             entries_left -= len(names)
             truncated = truncated or directory_cut
-
             for name in names:
                 path = folder / name
                 entry = self._entry(path)
@@ -91,45 +153,32 @@ class Documents:
                     continue
                 resolved, is_directory = entry
                 if is_directory:
-                    # A directory link may be selected explicitly, but recursive
-                    # searches skip links to avoid cycles and duplicate subtrees.
                     if resolved == resolved_folder / name:
                         pending.append((path, resolved))
-                    continue
-                visible_path = path.as_posix()
-                if len(paths) <= _SEARCH_LIMIT and needle in visible_path.casefold():
-                    paths.append(visible_path)
-                if len(matches) > _SEARCH_LIMIT:
-                    continue
-                if not files_left or not bytes_left:
-                    truncated = True
-                    continue
+                else:
+                    if len(files) == _SEARCH_FILE_LIMIT:
+                        return files, True
+                    files.append((path.as_posix(), resolved))
+        return files, truncated
 
-                files_left -= 1
-                try:
-                    content, file_cut, bytes_read = self._read_text(
-                        resolved, min(_SEARCH_FILE_BYTES, bytes_left)
-                    )
-                except OSError:
-                    truncated = True
-                    continue
-                bytes_left -= bytes_read
-                truncated = truncated or file_cut
-                for number, line in enumerate(io.StringIO(content), start=1):
-                    snippet = _find_snippet(line.removesuffix("\n"), needle)
-                    if snippet is None:
-                        continue
-                    matches.append({"path": visible_path, "line": number, "text": snippet})
-                    if len(matches) > _SEARCH_LIMIT:
-                        break
-
-        return {
-            "directory": relative.as_posix(),
-            "query": query,
-            "paths": paths[:_SEARCH_LIMIT],
-            "matches": matches[:_SEARCH_LIMIT],
-            "truncated": truncated or len(paths) > _SEARCH_LIMIT or len(matches) > _SEARCH_LIMIT,
-        }
+    def _indexed_document(self, target):
+        key = str(target)
+        current = self._index.documents.get(key)
+        for _ in range(2):
+            info = target.stat()
+            signature = _file_signature(info) + (info.st_ctime_ns,)
+            if current is not None and current.signature == signature:
+                return current
+            with self._open_markdown(target) as stream:
+                started = _file_signature(os.fstat(stream.fileno()))
+                with io.TextIOWrapper(stream, encoding="utf-8-sig", errors="replace") as reader:
+                    content = reader.read()
+                    finished = _file_signature(os.fstat(stream.fileno()))
+            latest = target.stat()
+            unchanged = signature == _file_signature(latest) + (latest.st_ctime_ns,)
+            if unchanged and started == finished == signature[:-1]:
+                return self._index.replace(key, signature, content)
+        raise OSError("Document changed during indexing")
 
     def read_doc(self, path: str, start_line: int = 1, line_count: int = 100) -> dict:
         """Read a bounded line range, using one-based inclusive line numbers."""
@@ -137,12 +186,7 @@ class Documents:
             raise ValueError("start_line must be a positive integer")
         if type(line_count) is not int or line_count < 1:
             raise ValueError("line_count must be a positive integer")
-        relative = self._relative_path(path)
-        if relative.suffix.lower() != ".md":
-            raise ValueError("Only Markdown (.md) files can be read")
-        target = self._resolve(relative)
-        if target.suffix.lower() != ".md" or not target.is_file():
-            raise FileNotFoundError("Markdown file not found")
+        relative, target = self._markdown_target(path)
 
         last_line = start_line + min(line_count, _READ_LINES) - 1
         characters_left = _READ_CHARACTERS
@@ -221,14 +265,14 @@ class Documents:
                 names = [entry.name for entry in islice(entries, limit + 1)]
         return sorted(names[:limit], key=lambda name: (name.casefold(), name)), len(names) > limit
 
-    def _read_text(self, target, limit):
-        with self._open_markdown(target) as stream:
-            data = stream.read(limit + 1)
-
-        truncated = len(data) > limit
-        decoder = codecs.getincrementaldecoder("utf-8-sig")(errors="replace")
-        text = decoder.decode(data[:limit], final=not truncated)
-        return text.replace("\r\n", "\n").replace("\r", "\n"), truncated, min(len(data), limit)
+    def _markdown_target(self, path):
+        relative = self._relative_path(path)
+        if relative.suffix.lower() != ".md":
+            raise ValueError("Only Markdown (.md) files can be read")
+        target = self._resolve(relative)
+        if target.suffix.lower() != ".md" or not target.is_file():
+            raise FileNotFoundError("Markdown file not found")
+        return relative, target
 
     @contextmanager
     def _open_markdown(self, target):
@@ -263,6 +307,10 @@ class Documents:
             yield descriptor
         finally:
             os.close(descriptor)
+
+
+def _file_signature(info):
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
 
 
 def _find_snippet(line, needle):
