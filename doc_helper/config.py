@@ -18,7 +18,6 @@ _PROVIDER_DEFAULTS = {
 @dataclass(frozen=True)
 class Config:
     docs_dir: Path = PROJECT_ROOT / "docs"
-    data_dir: Path = PROJECT_ROOT / ".data"
     provider: str = "openai"
     base_url: str = "https://api.openai.com/v1"
     model: str = "gpt-4o-mini"
@@ -51,9 +50,7 @@ class Config:
         except ValueError:
             raise ValueError("BASE_URL must be an HTTP(S) URL without embedded credentials.") from None
 
-        data_dir = setting("DOC_HELPER_DATA_DIR")
         return cls(
-            data_dir=Path(data_dir).expanduser().resolve() if data_dir else PROJECT_ROOT / ".data",
             provider=provider,
             base_url=base_url,
             model=model,

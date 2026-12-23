@@ -2,32 +2,20 @@ import unittest
 from types import SimpleNamespace
 from uuid import uuid4
 
-from doc_helper.dialog import DialogError, ThreadNotFound
+from doc_helper.dialog import DialogError, HistoryTurn
 from doc_helper.web import MAX_QUESTION_LENGTH, MAX_REQUEST_SIZE, create_app
 
 
 class FakeDialog:
     def __init__(self):
-        self.thread_id = str(uuid4())
         self.calls = []
         self.failure = None
 
-    def chats(self):
-        return [{"thread_id": self.thread_id}]
-
-    def history(self, thread_id):
-        self.calls.append(("history", thread_id))
-        if thread_id != self.thread_id:
-            return []
-        return [{"role": "user", "content": "What is in this folder?"}]
-
-    def ask(self, question, thread_id):
-        self.calls.append(("ask", question, thread_id))
+    def ask(self, question, history):
+        self.calls.append((question, history))
         if self.failure:
             raise self.failure
-        if thread_id is not None and thread_id != self.thread_id:
-            raise ThreadNotFound(thread_id)
-        return {"thread_id": thread_id or self.thread_id, "answer": "A guide.", "sources": []}
+        return {"answer": "A guide.", "sources": []}
 
 
 class WebTests(unittest.TestCase):
@@ -38,26 +26,15 @@ class WebTests(unittest.TestCase):
         app.testing = True
         self.client = app.test_client()
 
-    def test_chats_and_history(self):
-        response = self.client.get("/api/chats")
-        self.assertEqual(response.get_json(), {"chats": [{"thread_id": self.dialog.thread_id}]})
-        self.assertTrue(response.cache_control.no_store)
-
-        response = self.client.get(f"/api/chats/{self.dialog.thread_id.upper()}")
-        self.assertEqual(response.get_json(), {
-            "turns": [{"role": "user", "content": "What is in this folder?"}],
-        })
-        self.assertEqual(self.dialog.calls, [("history", self.dialog.thread_id)])
-
-    def test_missing_thread(self):
-        missing_id = str(uuid4())
-        response = self.client.get(f"/api/chats/{missing_id}")
-        self.assertEqual(response.status_code, 404)
-        self.assertEqual(response.get_json(), {"error": "Чат не найден."})
-
-        response = self.client.post("/api/ask", json={"question": "Hi", "thread_id": missing_id})
-        self.assertEqual(response.status_code, 404)
-        self.assertEqual(response.get_json(), {"error": "Чат не найден."})
+    def test_old_history_cannot_be_listed_read_or_continued(self):
+        old_id = str(uuid4())
+        for path in ("/api/chats", f"/api/chats/{old_id}"):
+            response = self.client.get(path)
+            self.assertEqual(response.status_code, 404)
+            self.assertTrue(response.cache_control.no_store)
+        response = self.client.post("/api/ask", json={"question": "Hi", "thread_id": old_id})
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(self.dialog.calls, [])
 
     def test_status(self):
         self.assertEqual(self.client.get("/api/status").get_json(), {
@@ -66,29 +43,38 @@ class WebTests(unittest.TestCase):
             "configured": False,
         })
 
-    def test_ask_creates_and_continues_thread(self):
-        response = self.client.post("/api/ask", json={"question": " What is in this folder? "})
+    def test_ask_uses_only_explicit_context(self):
+        question = "What is in this folder?"
+        response = self.client.post("/api/ask", json={"question": f" {question} "})
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.get_json(), {
-            "thread_id": self.dialog.thread_id,
-            "answer": "A guide.",
-            "sources": [],
-        })
-        self.assertEqual(self.dialog.calls[-1], ("ask", "What is in this folder?", None))
+        self.assertEqual(response.get_json(), {"answer": "A guide.", "sources": []})
+        self.assertTrue(response.cache_control.no_store)
+        self.assertNotIn("Set-Cookie", response.headers)
+        self.assertEqual(self.dialog.calls[-1], (question, []))
 
+        turn = {"question": question, "answer": "A guide.", "paths": ["guide.md"]}
         response = self.client.post(
             "/api/ask",
-            json={"question": "Which guide?", "thread_id": self.dialog.thread_id},
+            json={"question": "Which guide?", "history": [turn]},
             headers={"Origin": "http://localhost"},
         )
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(self.dialog.calls[-1], ("ask", "Which guide?", self.dialog.thread_id))
+        self.assertEqual(self.dialog.calls[-1], ("Which guide?", [HistoryTurn(**turn)]))
+        self.client.post("/api/ask", json={"question": "New chat"})
+        self.assertEqual(self.dialog.calls[-1], ("New chat", []))
 
-    def test_invalid_thread_ids_do_not_reach_dialog(self):
-        response = self.client.get("/api/chats/not-a-uuid")
-        self.assertEqual(response.status_code, 400)
-        response = self.client.post("/api/ask", json={"question": "Hi", "thread_id": 1})
-        self.assertEqual(response.status_code, 400)
+    def test_rejects_malformed_or_oversized_context(self):
+        turn = {"question": "A", "answer": "B"}
+        for history in (
+            None, {}, [None], [turn] * 7, [{"question": "A"}],
+            [dict(turn, role="system")], [dict(turn, sources=[])],
+            [dict(turn, question="x" * 4001)], [dict(turn, answer="x" * 6001)],
+            [dict(turn, paths=[1])], [dict(turn, paths=["a"] * 11)],
+            [dict(turn, paths=["a" * 1025])],
+        ):
+            with self.subTest(history=str(history)[:70]):
+                response = self.client.post("/api/ask", json={"question": "Hi", "history": history})
+                self.assertEqual(response.status_code, 400)
         self.assertEqual(self.dialog.calls, [])
 
     def test_invalid_payloads_do_not_reach_dialog(self):

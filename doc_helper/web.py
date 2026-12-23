@@ -1,30 +1,17 @@
 """HTTP interface for the document assistant."""
 
 from pathlib import Path
-from uuid import UUID
 
 from flask import Flask, jsonify, request
+from pydantic import ValidationError
 from werkzeug.exceptions import RequestEntityTooLarge
 
 from .config import Config
-from .dialog import Dialog, DialogError, ThreadNotFound
+from .dialog import MAX_HISTORY_TURNS, MAX_QUESTION_LENGTH, Dialog, DialogError, HistoryTurn
 from .documents import Documents
 
 PUBLIC_DIR = Path(__file__).resolve().parent.parent / "public"
-MAX_QUESTION_LENGTH = 16_000
-MAX_REQUEST_SIZE = 64 * 1024
-
-
-def _thread_uuid(value):
-    if not isinstance(value, str) or len(value) != 36:
-        raise ValueError("Укажите идентификатор чата в формате UUID.")
-    try:
-        parsed = str(UUID(value))
-    except ValueError:
-        raise ValueError("Укажите идентификатор чата в формате UUID.") from None
-    if parsed != value.lower():
-        raise ValueError("Укажите идентификатор чата в формате UUID.")
-    return parsed
+MAX_REQUEST_SIZE = 1024 * 1024
 
 
 def create_app(config=None, dialog=None):
@@ -49,18 +36,6 @@ def create_app(config=None, dialog=None):
             configured=config.configured,
         )
 
-    @app.get("/api/chats")
-    def chats():
-        return jsonify(chats=dialog.chats())
-
-    @app.get("/api/chats/<thread_id>")
-    def history(thread_id):
-        thread_id = _thread_uuid(thread_id)
-        turns = dialog.history(thread_id)
-        if not turns:
-            raise ThreadNotFound(thread_id)
-        return jsonify(turns=turns)
-
     @app.post("/api/ask")
     def ask():
         origin = request.headers.get("Origin")
@@ -74,8 +49,8 @@ def create_app(config=None, dialog=None):
             payload = None
         if not isinstance(payload, dict):
             return jsonify(error="Ожидается объект JSON."), 400
-        if payload.keys() - {"question", "thread_id"}:
-            return jsonify(error="Допустимы только поля question и thread_id."), 400
+        if payload.keys() - {"question", "history"}:
+            return jsonify(error="Допустимы только поля question и history."), 400
 
         question = payload.get("question")
         if not isinstance(question, str) or not question.strip():
@@ -85,18 +60,18 @@ def create_app(config=None, dialog=None):
             limit = f"{MAX_QUESTION_LENGTH:,}".replace(",", " ")
             return jsonify(error=f"Длина вопроса не должна превышать {limit} символов."), 400
 
-        thread_id = payload.get("thread_id")
-        if thread_id is not None:
-            thread_id = _thread_uuid(thread_id)
-        return jsonify(dialog.ask(question, thread_id))
+        history = payload.get("history", [])
+        if not isinstance(history, list) or len(history) > MAX_HISTORY_TURNS:
+            return jsonify(error=f"В списке history должно быть не более {MAX_HISTORY_TURNS} пар вопросов и ответов."), 400
+        try:
+            turns = [HistoryTurn.model_validate(turn) for turn in history]
+        except ValidationError:
+            return jsonify(error="Неверный формат истории чата."), 400
+        return jsonify(dialog.ask(question, turns))
 
     @app.errorhandler(ValueError)
     def invalid_input(error):
         return jsonify(error=str(error)), 400
-
-    @app.errorhandler(ThreadNotFound)
-    def missing_thread(_error):
-        return jsonify(error="Чат не найден."), 404
 
     @app.errorhandler(DialogError)
     def dialog_failure(error):

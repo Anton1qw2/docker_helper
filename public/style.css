@@ -128,7 +128,7 @@ button:disabled { cursor: default; }
 .plus { font-size: 1.25rem; line-height: 1; }
 .history { min-height: 0; margin-top: 1.85rem; overflow: auto; }
 .history h2 { margin: 0 .55rem .6rem; color: var(--muted); font-size: .77rem; font-weight: 650; }
-.history-note { margin: 0 .55rem; color: var(--muted); font-size: .82rem; }
+.history-note { margin: 0 .55rem .8rem; line-height: 1.45; color: var(--muted); font-size: .82rem; }
 .history ul { display: grid; gap: .2rem; margin: 0; padding: 0 .2rem .25rem; list-style: none; }
 
 .history button {
@@ -206,7 +206,6 @@ button:disabled { cursor: default; }
 }
 .welcome h1 { margin: 1.2rem 0 .6rem; color: var(--heading); font-size: clamp(1.65rem, 3.65vw, 2.85rem); font-weight: 680; letter-spacing: -.04em; line-height: 1.13; text-wrap: balance; }
 .welcome p { max-width: 27rem; margin: 0 auto; color: var(--muted); font-size: 1rem; line-height: 1.55; text-wrap: balance; }
-.loading-chat { padding-top: 1.5rem; color: var(--muted); }
 .messages { display: flex; flex-direction: column; gap: 1.65rem; padding: 1.6rem 0 1.2rem; }
 .messages:empty { display: none; }
 .message { min-width: 0; }

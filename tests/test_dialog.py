@@ -1,5 +1,4 @@
 from collections import deque
-from contextlib import closing, contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -43,14 +42,13 @@ class DialogIntegrationTest(unittest.TestCase):
             "# Support\n\nThe support desk closes at 17:00 UTC.\n",
             encoding="utf-8",
         )
-        self.config = Config(docs_dir=docs_dir, data_dir=root / "data")
+        self.config = Config(docs_dir=docs_dir)
 
-    @contextmanager
     def client_for(self, model):
-        with closing(Dialog(self.config, Documents(self.config.docs_dir), model=model)) as dialog:
-            app = create_app(config=self.config, dialog=dialog)
-            app.config["TESTING"] = True
-            yield app.test_client()
+        dialog = Dialog(self.config, Documents(self.config.docs_dir), model=model)
+        app = create_app(config=self.config, dialog=dialog)
+        app.config["TESTING"] = True
+        return app.test_client()
 
     def assert_tool_result(self, messages, call_id, expected):
         result = messages[-1]
@@ -58,7 +56,7 @@ class DialogIntegrationTest(unittest.TestCase):
         self.assertEqual(result.tool_call_id, call_id)
         self.assertIn(expected, result.content)
 
-    def test_document_answer_and_follow_up_survive_restart(self):
+    def test_follow_up_uses_context_from_client(self):
         question = "When does the support desk close?"
         answer = "The support desk closes at 17:00 UTC [1]."
         path = "guides/support.md"
@@ -85,7 +83,7 @@ class DialogIntegrationTest(unittest.TestCase):
             response = client.post("/api/ask", json={"question": question})
             self.assertEqual(response.status_code, 200, response.get_json())
             turn = response.get_json()
-            thread_id = turn["thread_id"]
+            self.assertNotIn("thread_id", turn)
             self.assertEqual(turn["answer"], answer)
             sources = turn["sources"]
             self.assertEqual(
@@ -102,39 +100,47 @@ class DialogIntegrationTest(unittest.TestCase):
             human_messages = [message.content for message in messages if isinstance(message, HumanMessage)]
             ai_messages = [message.content for message in messages if isinstance(message, AIMessage)]
             self.assertEqual(human_messages, [question, follow_up])
-            self.assertIn(answer, ai_messages)
+            self.assertIn(answer, ai_messages[0])
+            self.assertIn(path, ai_messages[0])
+            self.assertNotIn(path, messages[0].content)
             return tool_call("read_doc", "follow-up-read", path=path, start_line=3, line_count=1)
 
         def answer_follow_up(messages):
             self.assert_tool_result(messages, "follow-up-read", "17:00 UTC")
             return AIMessage(content=follow_up_answer)
 
-        restarted_model = ScriptedModel(find_evidence_for_follow_up, answer_follow_up)
-        restarted_client = self.enterContext(self.client_for(restarted_model))
-
-        chats = restarted_client.get("/api/chats")
-        self.assertEqual(chats.status_code, 200)
-        self.assertEqual([chat["thread_id"] for chat in chats.get_json()["chats"]], [thread_id])
-
-        history_url = f"/api/chats/{thread_id}"
-        history = restarted_client.get(history_url)
-        self.assertEqual(history.status_code, 200)
-        first_turn = {"question": question, "answer": answer, "sources": sources}
-        self.assertEqual(history.get_json()["turns"], [first_turn])
-
-        response = restarted_client.post("/api/ask", json={"thread_id": thread_id, "question": follow_up})
+        next_model = ScriptedModel(find_evidence_for_follow_up, answer_follow_up)
+        client = self.client_for(next_model)
+        history = [{"question": question, "answer": answer, "paths": [path]}]
+        response = client.post("/api/ask", json={"history": history, "question": follow_up})
         self.assertEqual(response.status_code, 200, response.get_json())
-        self.assertEqual(response.get_json()["thread_id"], thread_id)
-        self.assertEqual(response.get_json()["answer"], follow_up_answer)
-        self.assertEqual(response.get_json()["sources"], sources)
-        self.assertFalse(restarted_model.steps)
+        self.assertEqual(response.get_json(), {"answer": follow_up_answer, "sources": sources})
+        self.assertFalse(next_model.steps)
 
-        history = restarted_client.get(history_url)
-        self.assertEqual(history.status_code, 200)
-        first, second = history.get_json()["turns"]
-        self.assertEqual(first, first_turn)
-        self.assertEqual(second["question"], follow_up)
-        self.assertEqual(second["answer"], follow_up_answer)
+    def test_clients_and_new_chats_do_not_share_context(self):
+        def read_document(messages):
+            return tool_call("read_doc", "read", path="guides/support.md")
+
+        def check_fresh_chat(messages):
+            self.assertEqual(len(messages), 2)
+            self.assertNotIn("private", messages[0].content)
+            self.assertEqual(messages[1].content, "Fresh question")
+            return read_document(messages)
+
+        def answer(messages):
+            return AIMessage(content="Support closes at 17:00 UTC [1].")
+
+        model = ScriptedModel(read_document, answer, check_fresh_chat, answer, check_fresh_chat, answer)
+        first = self.client_for(model)
+        other = first.application.test_client()
+        previous = {"question": "private", "answer": "private", "paths": ["private.md"]}
+        response = first.post("/api/ask", json={"question": "private question", "history": [previous]})
+        self.assertEqual(response.status_code, 200)
+        for client in (other, first):
+            response = client.post("/api/ask", json={"question": "Fresh question"})
+            self.assertEqual(response.status_code, 200, response.get_json())
+            self.assertEqual(client.get("/api/chats").status_code, 404)
+        self.assertFalse(model.steps)
 
     def test_uses_external_reference_to_find_and_cite_local_passage(self):
         path = "proxy.md"
@@ -164,7 +170,7 @@ class DialogIntegrationTest(unittest.TestCase):
             lambda messages: tool_call("search_docs", "find", query="proxy setup", mode="sections"),
             find_url, read_policy, answer,
         )
-        client = self.enterContext(self.client_for(model))
+        client = self.client_for(model)
         response = client.post("/api/ask", json={"question": "What do I need for HTTPS on the proxy?"})
         self.assertEqual(response.status_code, 200, response.get_json())
         data = response.get_json()
@@ -207,30 +213,21 @@ class DialogIntegrationTest(unittest.TestCase):
             read_for_retry,
             answer_retry,
         )
-        client = self.enterContext(self.client_for(model))
+        client = self.client_for(model)
 
         response = client.post("/api/ask", json={"question": initial_question})
         self.assertEqual(response.status_code, 200, response.get_json())
-        thread_id = response.get_json()["thread_id"]
-        retry_request = {"thread_id": thread_id, "question": retry_question}
-        history_url = f"/api/chats/{thread_id}"
-
+        retry_request = {
+            "history": [{"question": initial_question, "answer": response.get_json()["answer"]}],
+            "question": retry_question,
+        }
         failed = client.post("/api/ask", json=retry_request)
         self.assertEqual(failed.status_code, 502, failed.get_json())
         self.assertTrue(failed.get_json()["error"])
-        self.assertEqual(
-            [turn["question"] for turn in client.get(history_url).get_json()["turns"]],
-            [initial_question],
-        )
 
         retried = client.post("/api/ask", json=retry_request)
         self.assertEqual(retried.status_code, 200, retried.get_json())
-        self.assertEqual(retried.get_json()["thread_id"], thread_id)
         self.assertEqual(retried.get_json()["sources"], response.get_json()["sources"])
-        self.assertEqual(
-            [turn["question"] for turn in client.get(history_url).get_json()["turns"]],
-            [initial_question, retry_question],
-        )
         self.assertFalse(model.steps)
 
     def test_search_result_without_a_read_cannot_support_an_answer(self):
@@ -251,7 +248,7 @@ class DialogIntegrationTest(unittest.TestCase):
             search_on_evidence_retry,
             answer_without_reading,
         )
-        client = self.enterContext(self.client_for(model))
+        client = self.client_for(model)
 
         response = client.post("/api/ask", json={"question": question})
         self.assertEqual(response.status_code, 200, response.get_json())

@@ -7,11 +7,9 @@ const overlay = document.querySelector("#overlay");
 const main = document.querySelector("#main");
 const newChat = document.querySelector("#new-chat");
 const chatList = document.querySelector("#chat-list");
-const historyNote = document.querySelector("#history-note");
 const chatTitle = document.querySelector("#chat-title");
 const modelStatus = document.querySelector("#model-status");
 const welcome = document.querySelector("#welcome");
-const loadingChat = document.querySelector("#loading-chat");
 const messages = document.querySelector("#messages");
 const scrollArea = document.querySelector("#scroll-area");
 const form = document.querySelector("#question-form");
@@ -24,9 +22,10 @@ const themeToggle = document.querySelector("#theme-toggle");
 const themeColor = document.querySelector('meta[name="theme-color"]');
 const root = document.documentElement;
 
+// Page-local only. Browser storage can outlive a visit or be copied to another tab.
+const chats = [];
 let activeThread = null;
-let chatRequest = null;
-let submitting = false;
+let pendingRequest = null;
 
 const markdownTags = new Set([
   "a", "blockquote", "br", "code", "del", "em", "h1", "h2", "h3", "h4", "h5", "h6", "hr", "li",
@@ -183,44 +182,35 @@ function showError(message = "") {
 function updateInput() {
   questionInput.style.height = "auto";
   questionInput.style.height = `${questionInput.scrollHeight}px`;
-  questionInput.disabled = submitting || Boolean(chatRequest);
+  questionInput.disabled = Boolean(pendingRequest);
   send.disabled = questionInput.disabled || !questionInput.value.trim();
 }
 
 function updateNavigation() {
-  newChat.disabled = submitting;
-  for (const button of chatList.querySelectorAll("button")) {
-    button.disabled = submitting;
-    if (button.dataset.threadId === activeThread?.id) button.setAttribute("aria-current", "true");
-    else button.removeAttribute("aria-current");
-  }
+  newChat.disabled = Boolean(pendingRequest);
   chatTitle.textContent = activeThread?.title || "Новый чат";
+  const rows = document.createDocumentFragment();
+  for (const chat of chats) {
+    const button = elementWithText("button", "", chat.title);
+    button.type = "button";
+    button.title = chat.title;
+    button.disabled = Boolean(pendingRequest);
+    if (chat === activeThread) button.setAttribute("aria-current", "true");
+    button.addEventListener("click", () => openChat(chat));
+    const item = document.createElement("li");
+    item.append(button);
+    rows.append(item);
+  }
+  chatList.replaceChildren(rows);
 }
 
-async function refreshHistory() {
-  try {
-    const { chats } = await requestJson("/api/chats");
-    const rows = document.createDocumentFragment();
-    for (const { thread_id: id, title } of chats) {
-      const button = elementWithText("button", "", title || "Чат без названия");
-      button.type = "button";
-      button.title = button.textContent;
-      button.dataset.threadId = id;
-      button.addEventListener("click", () => openChat(id, button.textContent));
-      const item = document.createElement("li");
-      item.append(button);
-      rows.append(item);
-    }
-    chatList.replaceChildren(rows);
-    historyNote.textContent = chats.length ? "" : "Пока нет чатов";
-    historyNote.hidden = Boolean(chats.length);
-    const activeChat = chats.find((chat) => chat.thread_id === activeThread?.id);
-    if (activeChat?.title) activeThread.title = activeChat.title;
-    updateNavigation();
-  } catch {
-    historyNote.textContent = "Не удалось загрузить историю.";
-    historyNote.hidden = false;
-  }
+function recentHistory() {
+  if (!activeThread) return [];
+  return activeThread.turns.slice(-6).map(({ question, answer, sources }) => ({
+    question: Array.from(question).slice(0, 4000).join(""),
+    answer: Array.from(answer).slice(0, 6000).join(""),
+    paths: [...new Set(sources.map(source => source.path))].filter(path => path.length <= 1024),
+  }));
 }
 
 async function refreshStatus() {
@@ -242,70 +232,40 @@ function setMenu(open, restoreFocus = false) {
   else if (restoreFocus && mobileScreen.matches) menuButton.focus();
 }
 
-function abortChatRequest() {
-  chatRequest?.abort();
-  chatRequest = null;
-}
-
-function setChatLoading(loading) {
-  loadingChat.hidden = !loading;
-  messages.hidden = loading;
-  welcome.hidden = loading || messages.hasChildNodes();
-  updateInput();
-}
-
-function startChat() {
-  if (submitting) return;
-  abortChatRequest();
-  activeThread = null;
-  messages.replaceChildren();
+function openChat(chat) {
+  if (pendingRequest) return;
+  activeThread = chat;
+  const entries = document.createDocumentFragment();
+  for (const { question, answer, sources } of chat?.turns ?? []) {
+    entries.append(makeMessage("user", question), makeMessage("assistant", answer, { sources }));
+  }
+  messages.replaceChildren(entries);
+  welcome.hidden = Boolean(chat);
   questionInput.value = "";
-  setChatLoading(false);
   showError();
   updateNavigation();
-  setMenu(false);
-  questionInput.focus();
+  updateInput();
+  setMenu(false, Boolean(chat));
+  scrollArea.scrollTop = scrollArea.scrollHeight;
 }
 
-async function openChat(id, title) {
-  if (submitting) return;
-  setMenu(false, true);
-  abortChatRequest();
-  const controller = new AbortController();
-  chatRequest = controller;
-  setChatLoading(true);
-  showError();
-
-  try {
-    const { turns } = await requestJson(`/api/chats/${encodeURIComponent(id)}`, { signal: controller.signal });
-    if (chatRequest !== controller) return;
-    const entries = document.createDocumentFragment();
-    for (const { question, answer, sources } of turns) {
-      entries.append(makeMessage("user", question), makeMessage("assistant", answer, { sources }));
-    }
-    activeThread = { id, title };
-    messages.replaceChildren(entries);
-    questionInput.value = "";
-    updateNavigation();
-  } catch (error) {
-    if (chatRequest === controller) showError(error.message);
-  } finally {
-    if (chatRequest === controller) {
-      chatRequest = null;
-      setChatLoading(false);
-      scrollArea.scrollTop = scrollArea.scrollHeight;
-    }
-  }
-}
+// A browser may keep the whole page alive in its back/forward cache.
+window.addEventListener("pagehide", () => {
+  pendingRequest?.abort();
+  pendingRequest = null;
+  chats.length = 0;
+  openChat(null);
+});
 
 async function submitQuestion(event) {
   event.preventDefault();
   const question = questionInput.value.trim();
-  if (!question || submitting || chatRequest) return;
+  if (!question || pendingRequest) return;
 
   showError();
-  submitting = true;
-  const body = activeThread ? { question, thread_id: activeThread.id } : { question };
+  const controller = new AbortController();
+  pendingRequest = controller;
+  const body = { question, history: recentHistory() };
   const userMessage = makeMessage("user", question);
   const pendingMessage = makeMessage("assistant", "Готовлю ответ…", { pending: true });
   messages.append(userMessage, pendingMessage);
@@ -316,27 +276,41 @@ async function submitQuestion(event) {
   scrollArea.scrollTop = scrollArea.scrollHeight;
 
   try {
-    const { thread_id: id, answer, sources } = await requestJson("/api/ask", {
+    const { answer, sources } = await requestJson("/api/ask", {
       method: "POST",
+      signal: controller.signal,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
-    if (!activeThread) activeThread = { id, title: question };
+    if (controller.signal.aborted) return;
+    if (activeThread) {
+      chats.splice(chats.indexOf(activeThread), 1);
+    } else {
+      const title = Array.from(question.replace(/\s+/g, " "));
+      activeThread = {
+        title: title.length > 80 ? title.slice(0, 79).join("") + "…" : title.join(""),
+        turns: [],
+      };
+    }
+    activeThread.turns.push({ question, answer, sources });
+    chats.unshift(activeThread);
     const article = makeMessage("assistant", answer, { sources });
     pendingMessage.replaceWith(article);
     article.scrollIntoView({ block: "nearest" });
-    void refreshHistory();
   } catch (error) {
+    if (controller.signal.aborted) return;
     userMessage.remove();
     pendingMessage.remove();
     welcome.hidden = messages.hasChildNodes();
     questionInput.value = question;
     showError(error.message);
   } finally {
-    submitting = false;
-    updateNavigation();
-    updateInput();
-    if (!mobileScreen.matches && !main.inert) questionInput.focus({ preventScroll: true });
+    if (pendingRequest === controller) {
+      pendingRequest = null;
+      updateNavigation();
+      updateInput();
+      if (!mobileScreen.matches && !main.inert) questionInput.focus({ preventScroll: true });
+    }
   }
 }
 
@@ -370,7 +344,10 @@ sidebar.addEventListener("keydown", (event) => {
 mobileScreen.addEventListener("change", (event) => {
   if (!event.matches) setMenu(false);
 });
-newChat.addEventListener("click", startChat);
+newChat.addEventListener("click", () => {
+  openChat(null);
+  questionInput.focus();
+});
 form.addEventListener("submit", submitQuestion);
 questionInput.addEventListener("input", updateInput);
 questionInput.addEventListener("keydown", (event) => {
@@ -380,5 +357,5 @@ questionInput.addEventListener("keydown", (event) => {
   }
 });
 
-void refreshHistory();
+updateInput();
 void refreshStatus();

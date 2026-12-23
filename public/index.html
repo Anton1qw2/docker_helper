@@ -31,7 +31,7 @@
       </button>
       <nav class="history" aria-labelledby="history-title">
         <h2 id="history-title">История чатов</h2>
-        <p id="history-note" class="history-note" role="status">Загрузка…</p>
+        <p class="history-note">Чаты доступны только в этой вкладке. При обновлении страницы или уходе с неё история удалится.</p>
         <ul id="chat-list"></ul>
       </nav>
     </aside>
@@ -63,7 +63,6 @@
             <h1 id="welcome-title">Задайте вопрос по документации</h1>
             <p>Doc_helper найдёт ответ в документах проекта и укажет источники.</p>
           </section>
-          <p class="loading-chat" id="loading-chat" role="status" hidden>Загружаем чат…</p>
           <div class="messages" id="messages" role="log" aria-label="Переписка" aria-live="polite" aria-relevant="additions"></div>
         </div>
       </div>
@@ -73,7 +72,7 @@
           <p class="error" id="error" role="alert" hidden></p>
           <div class="composer">
             <label class="visually-hidden" for="question">Вопрос по документации</label>
-            <textarea id="question" name="question" rows="1" placeholder="Задайте вопрос…" required></textarea>
+            <textarea id="question" autocomplete="off" name="question" rows="1" placeholder="Задайте вопрос…" required></textarea>
             <button type="submit" id="send" class="send" aria-label="Отправить вопрос" title="Отправить вопрос" disabled><span aria-hidden="true">↑</span></button>
           </div>
           <p class="keyboard-hint">Enter для отправки · Shift + Enter для новой строки</p>

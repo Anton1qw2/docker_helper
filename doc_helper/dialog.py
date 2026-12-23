@@ -1,26 +1,21 @@
 import json
 import re
-import sqlite3
-from contextlib import closing
 from pathlib import Path
 from threading import Lock
-from typing import TypedDict
-from uuid import uuid4
+from typing import Annotated, TypedDict
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import StructuredTool
-from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, StateGraph
-from pydantic import ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .config import Config
 
 
-_MAX_QUESTION_LENGTH = 16_000
+MAX_QUESTION_LENGTH = 16_000
+MAX_HISTORY_TURNS = 6
 _MAX_TOOL_ROUNDS = 4
 _MAX_TOOL_CALLS = 10
-_HISTORY_TURNS = 6
-_THREAD_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 _CITATION = re.compile(r"\[([1-9][0-9]{0,2})\](?!\()")
 _INSUFFICIENT_EVIDENCE = "В документации недостаточно сведений, чтобы ответить на этот вопрос."
 
@@ -33,10 +28,6 @@ class DialogError(RuntimeError):
     """The current turn could not produce an answer."""
 
 
-class ThreadNotFound(KeyError):
-    """The requested chat has no completed turns."""
-
-
 class Source(TypedDict):
     path: str
     start_line: int
@@ -44,15 +35,21 @@ class Source(TypedDict):
     excerpt: str
 
 
-class Turn(TypedDict):
-    question: str
-    answer: str
-    sources: list[Source]
+class HistoryTurn(BaseModel):
+    """Client-supplied context, never evidence for a new answer."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    question: str = Field(min_length=1, max_length=4000)
+    answer: str = Field(min_length=1, max_length=6000)
+    paths: list[Annotated[str, Field(min_length=1, max_length=1024)]] = Field(
+        default_factory=list, max_length=_MAX_TOOL_CALLS
+    )
 
 
 class _State(TypedDict, total=False):
     question: str
-    turns: list[Turn]
+    history: list[HistoryTurn]
+    answer: str
     messages: list[BaseMessage]
     sources: list[Source]
     tool_rounds: int
@@ -61,14 +58,13 @@ class _State(TypedDict, total=False):
 
 
 class Dialog:
-    """Answer documentation questions and persist each chat in LangGraph's SQLite saver."""
+    """Run a fresh graph for each question without storing the conversation."""
 
     def __init__(self, config: Config, documents, model=None):
         self.config = config
         self._model = model
         self._model_with_tools = None
         self._model_lock = Lock()
-        self._thread_locks = [Lock() for _ in range(64)]
         tools = [
             StructuredTool.from_function(
                 func=documents.list_docs,
@@ -97,14 +93,6 @@ class Dialog:
         ]
         self._tools = {tool.name: tool for tool in tools}
 
-        config.data_dir.mkdir(parents=True, exist_ok=True)
-        self._database_path = config.data_dir / "chats.sqlite3"
-        self._connection = sqlite3.connect(
-            self._database_path, timeout=10, check_same_thread=False
-        )
-        self._saver = SqliteSaver(self._connection)
-        self._saver.setup()
-
         graph = StateGraph(_State)
         graph.add_node("prepare", self._prepare)
         graph.add_node("respond", self._respond)
@@ -124,55 +112,16 @@ class Dialog:
         graph.add_edge("read_documents", "respond")
         graph.add_edge("request_evidence", "respond")
         graph.add_edge("complete_turn", END)
-        self._graph = graph.compile(checkpointer=self._saver)
+        self._graph = graph.compile(checkpointer=False)
 
-    def close(self) -> None:
-        self._connection.close()
-
-    @staticmethod
-    def _thread_config(thread_id: str) -> dict:
-        if not isinstance(thread_id, str) or not _THREAD_ID.fullmatch(thread_id):
-            raise ValueError("Недопустимый идентификатор чата.")
-        return {"configurable": {"thread_id": thread_id}}
-
-    def ask(self, question: str, thread_id: str | None = None) -> dict:
+    def ask(self, question: str, history: list[HistoryTurn] | None = None) -> dict:
         if not isinstance(question, str) or not question.strip():
             raise ValueError("Введите вопрос.")
         question = question.strip()
-        if len(question) > _MAX_QUESTION_LENGTH:
-            raise ValueError(f"Длина вопроса не должна превышать {_MAX_QUESTION_LENGTH} символов.")
-        new_thread = thread_id is None
-        if new_thread:
-            thread_id = str(uuid4())
-        config = self._thread_config(thread_id)
-        lock = self._thread_locks[hash(thread_id) % len(self._thread_locks)]
-        with lock:
-            if not new_thread and not self.history(thread_id):
-                raise ThreadNotFound(thread_id)
-            state = self._graph.invoke({"question": question}, config)
-        turn = state["turns"][-1]
-        return {"thread_id": thread_id, "answer": turn["answer"], "sources": turn["sources"]}
-
-    def history(self, thread_id: str) -> list[Turn]:
-        state = self._graph.get_state(self._thread_config(thread_id))
-        return state.values.get("turns", [])
-
-    def chats(self) -> list[dict]:
-        chats = []
-        # Select one ID per thread from the SQLite saver's index, without reading checkpoint blobs.
-        with closing(sqlite3.connect(self._database_path, timeout=10)) as connection:
-            thread_ids = connection.execute(
-                "SELECT thread_id FROM checkpoints WHERE checkpoint_ns = '' "
-                "GROUP BY thread_id ORDER BY MAX(checkpoint_id) DESC"
-            ).fetchall()
-        for (thread_id,) in thread_ids:
-            turns = self.history(thread_id)
-            if turns:
-                title = " ".join(turns[0]["question"].split())
-                if len(title) > 80:
-                    title = title[:79].rstrip() + "…"
-                chats.append({"thread_id": thread_id, "title": title})
-        return chats
+        if len(question) > MAX_QUESTION_LENGTH:
+            raise ValueError(f"Длина вопроса не должна превышать {MAX_QUESTION_LENGTH} символов.")
+        state = self._graph.invoke({"question": question, "history": (history or [])[-MAX_HISTORY_TURNS:]})
+        return {"answer": state["answer"], "sources": state["sources"]}
 
     def _get_model(self, allow_tools: bool):
         with self._model_lock:
@@ -206,18 +155,13 @@ class Dialog:
 
     def _respond(self, state: _State) -> _State:
         allow_tools = self._can_use_tools(state)
-        recent_turns = state.get("turns", [])[-_HISTORY_TURNS:]
-        recent_paths = dict.fromkeys(source["path"] for turn in recent_turns for source in turn["sources"])
-        instructions = _SYSTEM_PROMPT
-        if recent_paths:
-            instructions += "\nPreviously consulted paths for follow-up questions: " + json.dumps(
-                list(recent_paths)[-12:], ensure_ascii=False
-            )
-        messages = [SystemMessage(content=instructions)]
-        for turn in recent_turns:
-            messages.extend(
-                [HumanMessage(content=turn["question"][:4000]), AIMessage(content=turn["answer"][:6000])]
-            )
+        messages = [SystemMessage(content=_SYSTEM_PROMPT)]
+        for turn in state["history"]:
+            answer = turn.answer
+            if turn.paths:
+                # Keep client-provided path hints out of the system prompt.
+                answer += "\nPreviously consulted paths: " + json.dumps(turn.paths, ensure_ascii=False)
+            messages.extend([HumanMessage(content=turn.question), AIMessage(content=answer)])
         messages.append(HumanMessage(content=state["question"]))
         messages.extend(state["messages"])
         if not allow_tools:
@@ -334,5 +278,4 @@ class Dialog:
                 answer = _INSUFFICIENT_EVIDENCE
         if not answer:
             raise DialogError("Модель вернула пустой ответ. Попробуйте задать вопрос ещё раз.")
-        turn: Turn = {"question": state["question"], "answer": answer, "sources": sources}
-        return {"turns": [*state.get("turns", []), turn], "messages": [], "sources": []}
+        return {"answer": answer, "messages": [], "sources": sources}
