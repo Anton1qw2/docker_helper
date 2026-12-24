@@ -105,42 +105,7 @@ function elementWithText(tag, className, value) {
   return element;
 }
 
-function renderSources(sources) {
-  const list = document.createElement("ul");
-  if (!Array.isArray(sources)) return null;
-  for (const [index, source] of sources.entries()) {
-    if (!source || typeof source.path !== "string") continue;
-    const start = source.start_line;
-    const end = source.end_line;
-    const item = document.createElement("li");
-    const path = elementWithText("span", "source-path", source.path);
-    const number = elementWithText("span", "source-number", `[${index + 1}] `);
-    const lines = Number.isInteger(start) && start > 0
-      ? elementWithText("span", "source-lines", Number.isInteger(end) && end > start ? `строки ${start}–${end}` : `строка ${start}`)
-      : null;
-
-    if (typeof source.excerpt === "string" && source.excerpt.trim()) {
-      const details = document.createElement("details");
-      const summary = document.createElement("summary");
-      summary.append(number, path);
-      if (lines) summary.append(lines);
-      details.append(summary, elementWithText("pre", "source-excerpt", source.excerpt));
-      item.append(details);
-    } else {
-      item.append(number, path);
-      if (lines) item.append(lines);
-    }
-    list.append(item);
-  }
-  if (!list.hasChildNodes()) return null;
-
-  const section = document.createElement("section");
-  section.className = "sources";
-  section.append(elementWithText("h3", "", "Источники"), list);
-  return section;
-}
-
-function makeMessage(author, text, { sources, pending = false } = {}) {
+function makeMessage(author, text, { pending = false } = {}) {
   const article = document.createElement("article");
   article.className = `message message-${author}`;
   const isUser = author === "user";
@@ -154,8 +119,6 @@ function makeMessage(author, text, { sources, pending = false } = {}) {
   answer.className = "answer";
   renderMarkdown(text, answer);
   article.append(answer);
-  const sourceList = renderSources(sources);
-  if (sourceList) article.append(sourceList);
   return article;
 }
 
@@ -206,10 +169,9 @@ function updateNavigation() {
 
 function recentHistory() {
   if (!activeThread) return [];
-  return activeThread.turns.slice(-6).map(({ question, answer, sources }) => ({
+  return activeThread.turns.slice(-6).map(({ question, answer }) => ({
     question: Array.from(question).slice(0, 4000).join(""),
     answer: Array.from(answer).slice(0, 6000).join(""),
-    paths: [...new Set(sources.map(source => source.path))].filter(path => path.length <= 1024),
   }));
 }
 
@@ -236,8 +198,8 @@ function openChat(chat) {
   if (pendingRequest) return;
   activeThread = chat;
   const entries = document.createDocumentFragment();
-  for (const { question, answer, sources } of chat?.turns ?? []) {
-    entries.append(makeMessage("user", question), makeMessage("assistant", answer, { sources }));
+  for (const { question, answer } of chat?.turns ?? []) {
+    entries.append(makeMessage("user", question), makeMessage("assistant", answer));
   }
   messages.replaceChildren(entries);
   welcome.hidden = Boolean(chat);
@@ -276,7 +238,7 @@ async function submitQuestion(event) {
   scrollArea.scrollTop = scrollArea.scrollHeight;
 
   try {
-    const { answer, sources } = await requestJson("/api/ask", {
+    const { answer } = await requestJson("/api/ask", {
       method: "POST",
       signal: controller.signal,
       headers: { "Content-Type": "application/json" },
@@ -292,9 +254,9 @@ async function submitQuestion(event) {
         turns: [],
       };
     }
-    activeThread.turns.push({ question, answer, sources });
+    activeThread.turns.push({ question, answer });
     chats.unshift(activeThread);
-    const article = makeMessage("assistant", answer, { sources });
+    const article = makeMessage("assistant", answer);
     pendingMessage.replaceWith(article);
     article.scrollIntoView({ block: "nearest" });
   } catch (error) {

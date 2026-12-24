@@ -58,7 +58,7 @@ class DialogIntegrationTest(unittest.TestCase):
 
     def test_follow_up_uses_context_from_client(self):
         question = "When does the support desk close?"
-        answer = "The support desk closes at 17:00 UTC [1]."
+        answer = "The support desk closes at 17:00 UTC."
         path = "guides/support.md"
 
         def list_documents(messages):
@@ -76,6 +76,7 @@ class DialogIntegrationTest(unittest.TestCase):
 
         def answer_question(messages):
             self.assert_tool_result(messages, "read", "The support desk closes at 17:00 UTC.")
+            self.assertNotIn("source_number", messages[-1].content)
             return AIMessage(content=answer)
 
         model = ScriptedModel(list_documents, search_documents, read_document, answer_question)
@@ -83,25 +84,18 @@ class DialogIntegrationTest(unittest.TestCase):
             response = client.post("/api/ask", json={"question": question})
             self.assertEqual(response.status_code, 200, response.get_json())
             turn = response.get_json()
-            self.assertNotIn("thread_id", turn)
-            self.assertEqual(turn["answer"], answer)
-            sources = turn["sources"]
-            self.assertEqual(
-                [(source["path"], source["start_line"], source["end_line"]) for source in sources],
-                [(path, 3, 3)],
-            )
+            self.assertEqual(turn, {"answer": answer, "sources": []})
             self.assertEqual(model.tool_names, {"list_docs", "list_sections", "search_docs", "read_doc"})
             self.assertFalse(model.steps)
 
         follow_up = "What is that in 12-hour time?"
-        follow_up_answer = "5:00 PM UTC [1]."
+        follow_up_answer = "5:00 PM UTC."
 
         def find_evidence_for_follow_up(messages):
             human_messages = [message.content for message in messages if isinstance(message, HumanMessage)]
             ai_messages = [message.content for message in messages if isinstance(message, AIMessage)]
             self.assertEqual(human_messages, [question, follow_up])
-            self.assertIn(answer, ai_messages[0])
-            self.assertIn(path, ai_messages[0])
+            self.assertEqual(ai_messages, [answer])
             self.assertNotIn(path, messages[0].content)
             return tool_call("read_doc", "follow-up-read", path=path, start_line=3, line_count=1)
 
@@ -111,11 +105,34 @@ class DialogIntegrationTest(unittest.TestCase):
 
         next_model = ScriptedModel(find_evidence_for_follow_up, answer_follow_up)
         client = self.client_for(next_model)
-        history = [{"question": question, "answer": answer, "paths": [path]}]
+        history = [{"question": question, "answer": answer}]
         response = client.post("/api/ask", json={"history": history, "question": follow_up})
         self.assertEqual(response.status_code, 200, response.get_json())
-        self.assertEqual(response.get_json(), {"answer": follow_up_answer, "sources": sources})
+        self.assertEqual(response.get_json(), {"answer": follow_up_answer, "sources": []})
         self.assertFalse(next_model.steps)
+
+    def test_strips_source_block_and_citations_but_preserves_markdown(self):
+        path = "guides/support.md"
+        answer = "До 17:00 [1]. Используйте `items[1]` и [ссылку](https://example.org)."
+        model = ScriptedModel(
+            lambda messages: tool_call("read_doc", "read", path=path),
+            lambda messages: AIMessage(content=answer + "\n\n**Источники:**\n- [1] `guides/support.md`, строка 3"),
+        )
+        response = self.client_for(model).post("/api/ask", json={"question": "Когда?"})
+        self.assertEqual(response.get_json(), {
+            "answer": "До 17:00. Используйте `items[1]` и [ссылку](https://example.org).",
+            "sources": [],
+        })
+
+    def test_removes_inline_source_without_changing_example_code(self):
+        path = "guides/support.md"
+        code = "\n\n```python\nitems = [1]\n```"
+        model = ScriptedModel(
+            lambda messages: tool_call("read_doc", "read", path=path),
+            lambda messages: AIMessage(content="До 17:00 (`guides/support.md`, строка 3)." + code),
+        )
+        response = self.client_for(model).post("/api/ask", json={"question": "Когда?"})
+        self.assertEqual(response.get_json(), {"answer": "До 17:00." + code, "sources": []})
 
     def test_clients_and_new_chats_do_not_share_context(self):
         def read_document(messages):
@@ -142,7 +159,7 @@ class DialogIntegrationTest(unittest.TestCase):
             self.assertEqual(client.get("/api/chats").status_code, 404)
         self.assertFalse(model.steps)
 
-    def test_uses_external_reference_to_find_and_cite_local_passage(self):
+    def test_uses_external_reference_without_exposing_local_passage(self):
         path = "proxy.md"
         url = "https://example.invalid/certificates"
         (self.config.docs_dir / path).write_text(
@@ -174,8 +191,7 @@ class DialogIntegrationTest(unittest.TestCase):
         response = client.post("/api/ask", json={"question": "What do I need for HTTPS on the proxy?"})
         self.assertEqual(response.status_code, 200, response.get_json())
         data = response.get_json()
-        self.assertEqual(data["answer"], "Install the local CA before enabling HTTPS [1].")
-        self.assertEqual([(source["path"], source["start_line"]) for source in data["sources"]], [(path, 3)])
+        self.assertEqual(data, {"answer": "Install the local CA before enabling HTTPS.", "sources": []})
         self.assertFalse(model.steps)
 
     def test_provider_failure_does_not_duplicate_a_retried_turn(self):
@@ -227,7 +243,7 @@ class DialogIntegrationTest(unittest.TestCase):
 
         retried = client.post("/api/ask", json=retry_request)
         self.assertEqual(retried.status_code, 200, retried.get_json())
-        self.assertEqual(retried.get_json()["sources"], response.get_json()["sources"])
+        self.assertEqual(retried.get_json(), {"answer": "The support guide records the closing time.", "sources": []})
         self.assertFalse(model.steps)
 
     def test_search_result_without_a_read_cannot_support_an_answer(self):

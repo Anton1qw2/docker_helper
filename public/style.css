@@ -232,19 +232,6 @@ button:disabled { cursor: default; }
 .answer th { background: var(--surface); color: var(--heading); }
 .answer hr { border: 0; border-top: 1px solid var(--line); }
 
-.sources { margin-top: 1rem; padding: .8rem .9rem; border: 1px solid var(--line); border-radius: .75rem; background: var(--surface); color: var(--muted); font-size: .82rem; }
-.sources h3 { margin: 0 0 .45rem; color: var(--accent); font-size: inherit; }
-.sources ul { display: grid; gap: .3rem; margin: 0; padding: 0; list-style: none; }
-.sources li { display: flex; flex-wrap: wrap; gap: .15rem .55rem; }
-.source-number { color: var(--accent); font-variant-numeric: tabular-nums; }
-.source-path { color: var(--text); font-family: ui-monospace, "Cascadia Mono", monospace; overflow-wrap: anywhere; }
-.sources details { width: 100%; }
-.sources summary { padding: .2rem .35rem; border-radius: .3rem; cursor: pointer; }
-.sources summary:hover, .sources details[open] > summary { background: var(--surface-raised); }
-.sources summary::marker { color: var(--accent); }
-.sources summary .source-lines { margin-inline-start: .55rem; }
-.source-excerpt { max-height: 15rem; overflow: auto; margin: .4rem 0 .25rem; padding: .6rem .7rem; border: 1px solid var(--line); border-radius: .45rem; background: var(--surface-inset); color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
-
 .composer-area { padding: .7rem 1.5rem .85rem; padding-bottom: max(.85rem, env(safe-area-inset-bottom)); }
 .composer-wrap { max-width: var(--content-width); margin-inline: auto; }
 .composer { display: flex; align-items: flex-end; gap: .7rem; padding: .6rem .65rem .6rem 1rem; border: 1px solid var(--control-line); border-radius: 1rem; background: var(--surface); box-shadow: 0 8px 26px var(--shadow); }

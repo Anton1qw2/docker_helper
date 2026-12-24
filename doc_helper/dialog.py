@@ -16,7 +16,9 @@ MAX_QUESTION_LENGTH = 16_000
 MAX_HISTORY_TURNS = 6
 _MAX_TOOL_ROUNDS = 4
 _MAX_TOOL_CALLS = 10
-_CITATION = re.compile(r"\[([1-9][0-9]{0,2})\](?!\()")
+_CITATION = re.compile(r"(?:[ \t]+|(?<=[.,!?]))(?:\[[1-9]\d{0,2}\])+(?=[.,!?;:\s]|$)")
+_SOURCE_HEADING = re.compile(r"^[ \t#*_]*(?:источники?|sources?)[ *_]*(?::|$)", re.I | re.M)
+_CODE = re.compile(r"(```.*?```|~~~.*?~~~|`[^`\n]*`)", re.S)
 _INSUFFICIENT_EVIDENCE = "В документации недостаточно сведений, чтобы ответить на этот вопрос."
 
 _SYSTEM_PROMPT = json.loads(
@@ -26,13 +28,6 @@ _SYSTEM_PROMPT = json.loads(
 
 class DialogError(RuntimeError):
     """The current turn could not produce an answer."""
-
-
-class Source(TypedDict):
-    path: str
-    start_line: int
-    end_line: int
-    excerpt: str
 
 
 class HistoryTurn(BaseModel):
@@ -51,7 +46,7 @@ class _State(TypedDict, total=False):
     history: list[HistoryTurn]
     answer: str
     messages: list[BaseMessage]
-    sources: list[Source]
+    read_paths: set[str]
     tool_rounds: int
     tool_calls: int
     evidence_retry: bool
@@ -121,7 +116,8 @@ class Dialog:
         if len(question) > MAX_QUESTION_LENGTH:
             raise ValueError(f"Длина вопроса не должна превышать {MAX_QUESTION_LENGTH} символов.")
         state = self._graph.invoke({"question": question, "history": (history or [])[-MAX_HISTORY_TURNS:]})
-        return {"answer": state["answer"], "sources": state["sources"]}
+        # Older clients expect an array, even when source details are not public.
+        return {"answer": state["answer"], "sources": []}
 
     def _get_model(self, allow_tools: bool):
         with self._model_lock:
@@ -147,7 +143,7 @@ class Dialog:
 
     @staticmethod
     def _prepare(state: _State) -> _State:
-        return {"messages": [], "sources": [], "tool_rounds": 0, "tool_calls": 0, "evidence_retry": False}
+        return {"messages": [], "read_paths": set(), "tool_rounds": 0, "tool_calls": 0, "evidence_retry": False}
 
     @staticmethod
     def _can_use_tools(state: _State) -> bool:
@@ -197,7 +193,7 @@ class Dialog:
     def _next_node(self, state: _State) -> str:
         if state["messages"][-1].tool_calls:
             return "read_documents"
-        if not state["sources"] and not state["evidence_retry"] and self._can_use_tools(state):
+        if not state["read_paths"] and not state["evidence_retry"] and self._can_use_tools(state):
             return "request_evidence"
         return "complete_turn"
 
@@ -211,7 +207,7 @@ class Dialog:
 
     def _read_documents(self, state: _State) -> _State:
         messages = list(state["messages"])
-        sources = list(state["sources"])
+        read_paths = set(state["read_paths"])
         calls = messages[-1].tool_calls
         for call in calls:
             name = call["name"]
@@ -226,15 +222,7 @@ class Dialog:
                 result = {"error": str(error) if isinstance(error, ValueError) else "Document unavailable."}
 
             if name == "read_doc" and result.get("text", "").strip():
-                source: Source = {
-                    "path": result["path"],
-                    "start_line": result["start_line"],
-                    "end_line": result["end_line"],
-                    "excerpt": result["text"][:700],
-                }
-                if source not in sources:
-                    sources.append(source)
-                result = {**result, "source_number": sources.index(source) + 1}
+                read_paths.add(result["path"])
             if not call.get("id"):
                 raise DialogError("Модель сформировала запрос к документам без идентификатора.")
             messages.append(
@@ -243,7 +231,7 @@ class Dialog:
 
         return {
             "messages": messages,
-            "sources": sources,
+            "read_paths": read_paths,
             "tool_rounds": state["tool_rounds"] + 1,
             "tool_calls": state["tool_calls"] + len(calls),
         }
@@ -259,23 +247,33 @@ class Dialog:
         ).strip()
 
     def _complete_turn(self, state: _State) -> _State:
+        if not state["read_paths"]:
+            return {"answer": _INSUFFICIENT_EVIDENCE, "messages": []}
         answer = self._answer_text(state["messages"][-1])
-        sources = state["sources"]
-        if not sources:
-            answer = _INSUFFICIENT_EVIDENCE
-        citations = [int(match) for match in _CITATION.findall(answer)]
-        if citations:
-            cited_sources = [number for number in range(1, len(sources) + 1) if number in citations]
-            renumbered = {number: position for position, number in enumerate(cited_sources, 1)}
-
-            def replace_citation(match: re.Match) -> str:
-                position = renumbered.get(int(match.group(1)))
-                return f"[{position}]" if position else ""
-
-            answer = _CITATION.sub(replace_citation, answer).strip()
-            sources = [sources[number - 1] for number in cited_sources]
-            if not sources:
-                answer = _INSUFFICIENT_EVIDENCE
         if not answer:
             raise DialogError("Модель вернула пустой ответ. Попробуйте задать вопрос ещё раз.")
-        return {"answer": answer, "messages": [], "sources": sources}
+        answer = _without_sources(answer, state["read_paths"])
+        return {"answer": answer or _INSUFFICIENT_EVIDENCE, "messages": []}
+
+
+def _without_sources(answer: str, paths: set[str]) -> str:
+    """Handle stray citations from models that still use the old answer format."""
+    names = paths | {Path(path).name for path in paths}
+    alternatives = "|".join(re.escape(name) for name in sorted(names, key=len, reverse=True))
+    local_file = re.compile(r"(?<![\w./-])(?:\./|/)?(?:docs/)?(?:" + alternatives + r")(?![\w-])", re.I)
+
+    # A model may repeat the old source footer or put a file reference in parentheses.
+    for heading in _SOURCE_HEADING.finditer(answer):
+        if local_file.search(answer, heading.end()):
+            answer = answer[:heading.start()]
+            break
+    answer = re.sub(
+        r"[ \t]*\((?:источник: *|source: *)?`?" + local_file.pattern
+        + r"`?(?:[:,# ]+(?:(?:строк[аи]|lines?|L)\s*)?\d+(?:[-–]L?\d+)?)?\)",
+        "", answer, flags=re.I,
+    )
+    answer = local_file.sub("…", answer)
+    parts = _CODE.split(answer)
+    for i in range(0, len(parts), 2):
+        parts[i] = _CITATION.sub("", parts[i])
+    return "".join(parts).strip()
