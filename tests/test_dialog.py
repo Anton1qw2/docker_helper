@@ -1,7 +1,10 @@
 from collections import deque
+from dataclasses import replace
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
@@ -55,6 +58,41 @@ class DialogIntegrationTest(unittest.TestCase):
         self.assertIsInstance(result, ToolMessage)
         self.assertEqual(result.tool_call_id, call_id)
         self.assertIn(expected, result.content)
+
+    def test_assistant_name_from_env_for_page_and_model(self):
+        root = self.config.docs_dir.parent
+        (root / ".env").write_text(
+            'ASSISTANT_NAME="Справочник & <Тест>"\nAPI_KEY=private-key\n', encoding="utf-8-sig"
+        )
+        with patch("doc_helper.config.PROJECT_ROOT", root), patch.dict(os.environ, clear=True):
+            self.config = replace(Config.from_env(), docs_dir=self.config.docs_dir)
+
+        def read_document(messages):
+            self.assertIn('You are "Справочник & <Тест>"', messages[0].content)
+            self.assertNotIn("private-key", messages[0].content)
+            return tool_call("read_doc", "read", path="guides/support.md", start_line=3, line_count=1)
+
+        model = ScriptedModel(read_document, lambda messages: AIMessage(content="17:00 UTC"))
+        with self.client_for(model) as client:
+            page = client.get("/").get_data(as_text=True)
+            escaped = "Справочник &amp; &lt;Тест&gt;"
+            self.assertIn(f"<title>{escaped}</title>", page)
+            self.assertIn(f'<span id="assistant-name">{escaped}</span>', page)
+            self.assertIn(f"<p>{escaped} найдёт", page)
+            self.assertNotIn("private-key", page)
+            response = client.post("/api/ask", json={"question": "When does support close?"})
+            self.assertEqual(response.status_code, 200, response.get_json())
+            self.assertFalse(model.steps)
+
+    def test_assistant_name_default_and_environment_override(self):
+        root = self.config.docs_dir.parent
+        with patch("doc_helper.config.PROJECT_ROOT", root), patch.dict(os.environ, clear=True):
+            self.assertEqual(Config.from_env().assistant_name, "Doc_helper")
+            (root / ".env").write_text('ASSISTANT_NAME="  "\n', encoding="utf-8")
+            self.assertEqual(Config.from_env().assistant_name, "Doc_helper")
+            (root / ".env").write_text("ASSISTANT_NAME=Local\n", encoding="utf-8")
+            os.environ["ASSISTANT_NAME"] = " Server "
+            self.assertEqual(Config.from_env().assistant_name, "Server")
 
     def test_follow_up_uses_context_from_client(self):
         question = "When does the support desk close?"

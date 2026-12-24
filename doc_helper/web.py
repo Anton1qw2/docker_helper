@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from flask import Flask, jsonify, request
+from flask import Flask, jsonify, render_template, request
 from pydantic import ValidationError
 from werkzeug.exceptions import RequestEntityTooLarge
 
@@ -25,8 +25,9 @@ def create_app(config=None, dialog=None):
     app.config["MAX_CONTENT_LENGTH"] = MAX_REQUEST_SIZE
 
     @app.get("/")
+    @app.get("/static/index.html")
     def index():
-        return app.send_static_file("index.html")
+        return render_template("index.html", assistant_name=config.assistant_name)
 
     @app.get("/api/status")
     def status():

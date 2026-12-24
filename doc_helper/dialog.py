@@ -57,6 +57,8 @@ class Dialog:
 
     def __init__(self, config: Config, documents, model=None):
         self.config = config
+        name = json.dumps(config.assistant_name, ensure_ascii=False)
+        self._system_prompt = _SYSTEM_PROMPT.replace("{assistant_name}", name)
         self._model = model
         self._model_with_tools = None
         self._model_lock = Lock()
@@ -151,7 +153,7 @@ class Dialog:
 
     def _respond(self, state: _State) -> _State:
         allow_tools = self._can_use_tools(state)
-        messages = [SystemMessage(content=_SYSTEM_PROMPT)]
+        messages = [SystemMessage(content=self._system_prompt)]
         for turn in state["history"]:
             answer = turn.answer
             if turn.paths:

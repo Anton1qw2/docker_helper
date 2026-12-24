@@ -1,6 +1,7 @@
 import { marked } from "./marked.js";
 
 const sidebar = document.querySelector("#sidebar");
+const assistantName = document.querySelector("#assistant-name").textContent;
 const menuButton = document.querySelector("#menu-button");
 const closeMenuButton = document.querySelector("#close-menu");
 const overlay = document.querySelector("#overlay");
@@ -109,7 +110,7 @@ function makeMessage(author, text, { pending = false } = {}) {
   const article = document.createElement("article");
   article.className = `message message-${author}`;
   const isUser = author === "user";
-  article.append(elementWithText("h2", "message-author", isUser ? "Вы" : "Doc_helper"));
+  article.append(elementWithText("h2", "message-author", isUser ? "Вы" : assistantName));
   if (isUser || pending) {
     article.append(elementWithText(isUser ? "div" : "p", isUser ? "user-text" : "pending-text", text));
     return article;

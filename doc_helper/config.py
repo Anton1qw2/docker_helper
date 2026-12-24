@@ -7,6 +7,7 @@ from dotenv import dotenv_values
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_ASSISTANT_NAME = "Doc_helper"
 
 _PROVIDER_DEFAULTS = {
     "openai": ("https://api.openai.com/v1", "gpt-4o-mini"),
@@ -22,6 +23,7 @@ class Config:
     base_url: str = "https://api.openai.com/v1"
     model: str = "gpt-4o-mini"
     api_key: str | None = field(default=None, repr=False)
+    assistant_name: str = DEFAULT_ASSISTANT_NAME
 
     @property
     def configured(self) -> bool:
@@ -29,7 +31,7 @@ class Config:
 
     @classmethod
     def from_env(cls) -> "Config":
-        settings = {**dotenv_values(PROJECT_ROOT / ".env"), **os.environ}
+        settings = {**dotenv_values(PROJECT_ROOT / ".env", encoding="utf-8-sig"), **os.environ}
 
         def setting(name: str) -> str:
             return (settings.get(name) or "").strip()
@@ -55,4 +57,5 @@ class Config:
             base_url=base_url,
             model=model,
             api_key=setting("API_KEY") or None,
+            assistant_name=setting("ASSISTANT_NAME") or DEFAULT_ASSISTANT_NAME,
         )

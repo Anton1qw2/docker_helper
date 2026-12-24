@@ -1,7 +1,7 @@
 import unittest
-from types import SimpleNamespace
 from uuid import uuid4
 
+from doc_helper.config import Config
 from doc_helper.dialog import DialogError, HistoryTurn
 from doc_helper.web import MAX_QUESTION_LENGTH, MAX_REQUEST_SIZE, create_app
 
@@ -21,7 +21,7 @@ class FakeDialog:
 class WebTests(unittest.TestCase):
     def setUp(self):
         self.dialog = FakeDialog()
-        config = SimpleNamespace(provider="openai", model="example-model", configured=False)
+        config = Config(model="example-model")
         app = create_app(config=config, dialog=self.dialog)
         app.testing = True
         self.client = app.test_client()
