@@ -1,6 +1,7 @@
 .env
 .venv/
 .data/
+evaluation/reports/
 __pycache__/
 *.pyc
 
